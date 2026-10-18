@@ -1,0 +1,117 @@
+\documentclass[10.5pt,letterpaper]{article}
+
+% ===== Packages =====
+\usepackage[margin=0.65in]{geometry}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+% ===== Colors =====
+\definecolor{headingcolor}{RGB}{20,20,20}
+\definecolor{rulecolor}{RGB}{100,100,100}
+
+% ===== Hyperlink setup =====
+\hypersetup{
+    colorlinks=true,
+    urlcolor=blue,
+    linkcolor=blue
+}
+
+% ===== Section formatting =====
+\titleformat{\section}{\large\bfseries\color{headingcolor}}{}{0em}{}[\titlerule]
+\titlespacing{\section}{0pt}{10pt}{6pt}
+
+% ===== List formatting =====
+\setlist[itemize]{leftmargin=1.15em, topsep=2pt, itemsep=2pt, parsep=0pt}
+
+% ===== Remove page numbers =====
+\pagestyle{empty}
+
+% ===== Custom commands =====
+\newcommand{\resheader}[5]{
+    \begin{center}
+        {\Huge \bfseries #1} \\[6pt]
+        {\small #2 \; $\vert$ \; #3 \; $\vert$ \; #4 \; $\vert$ \; #5}
+    \end{center}
+}
+
+\newcommand{\jobtitle}[4]{
+    \noindent\textbf{#1} \hfill \textit{#3} \\
+    \textit{#2} \hfill \textit{#4} \\[-2pt]
+}
+
+\newcommand{\projecttitle}[2]{
+    \noindent\textbf{#1} \hfill \textit{#2} \\[-2pt]
+}
+
+\begin{document}
+
+% ---------- HEADER ----------
+\resheader{Suriya A}{Chennai, Tamil Nadu, India}{+91 8667351462}{\href{mailto:a.suriya.a.s@gmail.com}{a.suriya.a.s@gmail.com}}{\href{https://www.linkedin.com/in/suriya1/}{LinkedIn} $\vert$ \href{https://github.com/suriya-xd}{GitHub}}
+
+% ---------- PROFESSIONAL SUMMARY ----------
+\section*{Professional Summary}
+Software engineer with hands-on experience building full-stack, data-driven platforms in Python -- including forecasting pipelines, analytics dashboards, and high-throughput data retrieval systems on AWS/GCP using PostgreSQL and DynamoDB. Comfortable working across the data lifecycle from ingestion to visualization, and eager to grow into large-scale distributed data systems (Kafka, Spark, Airflow).
+
+% ---------- TECHNICAL SKILLS ----------
+\section*{Technical Skills}
+\begin{itemize}[leftmargin=1.15em]
+    \item \textbf{Data \& Analytics:} Data pipeline design (forecasting models), Analytics Dashboards, Data Visualization (Tableau), Vector Databases
+    \item \textbf{Backend \& APIs:} Python (async/await, type hints), FastAPI, Flask, RESTful API design
+    \item \textbf{Databases:} PostgreSQL, DynamoDB, Supabase
+    \item \textbf{Cloud \& Infra:} AWS, Google Cloud Platform (GCP)
+    \item \textbf{Languages \& Frameworks:} JavaScript, HTML/CSS, React, Vite
+    \item \textbf{AI/ML:} Generative AI, RAG, Agentic AI Workflows, NLP
+\end{itemize}
+\textit{\small [Flag: no Kafka, Spark/EMR, Hive/Impala, Delta Lake, Presto, Airflow, or streaming (Flink/Spark Streaming/Samza) experience appears in your background -- not added here since it isn't truthful. If you have self-study or project work with this stack, add it here.]}
+
+% ---------- PROFESSIONAL EXPERIENCE ----------
+\section*{Professional Experience}
+
+\jobtitle{Applied AI Engineer}{CoBuildX.ai, Chennai, India}{Nov 2025 -- Jul 2026}{}
+\begin{itemize}
+    \item Built forecasting models to predict enterprise AI token consumption and AWS/GCP infrastructure costs, transforming raw usage data into a full-stack interactive analytics dashboard for cost monitoring. \textit{[Add: data volume processed, forecast accuracy \%, or \$ saved]}
+    \item Engineered an automated database discovery tool using AI to map schema structures and data lineage across systems, improving visibility into data relationships. \textit{[Add: number of systems/schemas mapped]}
+    \item Provisioned and managed cloud infrastructure across AWS and GCP (PostgreSQL, DynamoDB) to support high-throughput, real-time data retrieval for production applications. \textit{[Add: request volume, latency, or uptime metric]}
+    \item Architected a visual workflow automation platform (React/Vite + FastAPI) enabling multi-step data and process pipelines to be built and monitored end-to-end. \textit{[Add: number of pipelines/workflows supported]}
+    \item Built a multi-agent AI assistant performing automated document drafting and semantic analysis over structured and unstructured data. \textit{[Add: docs processed or accuracy metric]}
+\end{itemize}
+
+\jobtitle{Technical Project Manager}{truConsent, Chennai, India}{Aug 2026 -- Present}{}
+\begin{itemize}
+    \item Serve as technical liaison between development teams and external stakeholders, coordinating engineering delivery timelines and cross-functional collaboration on compliance-related data requirements.
+\end{itemize}
+
+\jobtitle{Intern}{Prego, PG Equipments Pvt. Ltd., Chennai, India}{Jun 2025 -- Oct 2025}{}
+\begin{itemize}
+    \item Gathered and analyzed client requirements on-site, aligning technical recommendations with business objectives.
+    \item Negotiated vendor and B2B contracts and supervised external contractors against company quality standards.
+\end{itemize}
+
+% ---------- PROJECTS ----------
+\section*{Projects}
+
+\projecttitle{Better Email -- AI-Powered Email Categorization Engine}{Python, FastAPI, NLP}
+\begin{itemize}
+    \item Built a full-stack data processing system integrating the Gmail API for real-time payload extraction, transforming raw email data into classified, structured categories using a logistic regression model. \textit{[Add: classification accuracy \%, volume of emails processed]}
+\end{itemize}
+
+\projecttitle{Automated Hate Speech Detection -- Comparative NLP Study}{Python, NLP, Deep Learning}
+\begin{itemize}
+    \item Benchmarked multiple data classification architectures (fuzzy-logic-augmented logistic regression, VADER, BiLSTM, ANFIS) across standard performance metrics on a large text dataset. \textit{[Add: dataset size, best-performing model's accuracy/F1]}
+\end{itemize}
+
+% ---------- EDUCATION ----------
+\section*{Education}
+\jobtitle{B.Tech, Electronics and Computer Engineering}{Vellore Institute of Technology, Chennai, India}{Sep 2021 -- Jul 2025}{}
+GPA: 8.51/10 (Minor: Management, GPA: 8.5/10)
+
+% ---------- CERTIFICATIONS ----------
+\section*{Certifications}
+\begin{itemize}
+    \item AWS Certified Cloud Practitioner
+    \item Google Cloud Certified: Cloud Digital Leader
+\end{itemize}
+
+\end{document}
