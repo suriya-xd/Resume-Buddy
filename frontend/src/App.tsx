@@ -42,30 +42,25 @@ export default function App() {
     );
   }
 
-  // No resume yet → show onboarding
-  if (!hasResume) {
-    return (
-      <BrowserRouter>
-        <Routes>
-          <Route path="*" element={<OnboardingPage />} />
-        </Routes>
-      </BrowserRouter>
-    );
-  }
-
   return (
     <BrowserRouter>
-      <AppShell>
+      {!hasResume ? (
         <Routes>
-          <Route path="/" element={<Navigate to="/new" replace />} />
-          <Route path="/new" element={<NewSessionPage />} />
-          <Route path="/sessions/:id" element={<SessionPage />} />
-          <Route path="/history" element={<HistoryPage />} />
-          <Route path="/source" element={<SourceResumePage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<Navigate to="/new" replace />} />
+          <Route path="*" element={<OnboardingPage onComplete={() => setHasResume(true)} />} />
         </Routes>
-      </AppShell>
+      ) : (
+        <AppShell>
+          <Routes>
+            <Route path="/" element={<Navigate to="/new" replace />} />
+            <Route path="/new" element={<NewSessionPage />} />
+            <Route path="/sessions/:id" element={<SessionPage />} />
+            <Route path="/history" element={<HistoryPage />} />
+            <Route path="/source" element={<SourceResumePage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/new" replace />} />
+          </Routes>
+        </AppShell>
+      )}
     </BrowserRouter>
   );
 }

@@ -5,9 +5,20 @@ import { UploadDropzone } from '../components/UploadDropzone';
 import { PdfViewer } from '../components/PdfViewer';
 import type { UploadResponse } from '../api/client';
 
-export function OnboardingPage() {
+interface OnboardingPageProps {
+  onComplete?: () => void;
+}
+
+export function OnboardingPage({ onComplete }: OnboardingPageProps) {
   const [result, setResult] = useState<UploadResponse | null>(null);
   const navigate = useNavigate();
+
+  const handleContinue = () => {
+    if (onComplete) {
+      onComplete();
+    }
+    navigate('/new');
+  };
 
   return (
     <div style={{
@@ -88,7 +99,7 @@ export function OnboardingPage() {
 
           <button
             className="btn btn-primary btn-lg w-full"
-            onClick={() => navigate('/new')}
+            onClick={handleContinue}
             id="onboarding-continue-btn"
           >
             Continue to Optimizer

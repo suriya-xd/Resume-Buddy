@@ -52,6 +52,7 @@ class Session(Base):
     jd_text = Column(Text, nullable=False)
     source_resume_id = Column(Integer, ForeignKey("source_resume.id"), nullable=False)
     jd_analysis_json = Column(Text)
+    judge_analysis_json = Column(Text)
     llm_output_latex = Column(Text)
     output_latex = Column(Text)
     pdf_path = Column(Text)

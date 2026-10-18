@@ -42,7 +42,7 @@ Return a JSON object matching this exact schema:
   "nice_to_have_skills": ["list of preferred but not required skills"],
   "keywords": ["list of important keywords from the JD"],
   "responsibilities": ["list of key responsibilities"],
-  "synonyms": {"keyword": ["alternative phrasings or synonyms"]}
+  "synonyms": [{"keyword": "e.g. FastAPI", "alternatives": ["Fast API"]}]
 }
 
 Job Description:
@@ -106,6 +106,10 @@ def init_db():
     with engine.connect() as conn:
         conn.execute(text("PRAGMA journal_mode=WAL"))
         conn.execute(text("PRAGMA foreign_keys=ON"))
+        try:
+            conn.execute(text("ALTER TABLE sessions ADD COLUMN judge_analysis_json TEXT"))
+        except Exception:
+            pass  # Column already exists
         conn.commit()
 
     db = SessionLocal()
@@ -121,9 +125,9 @@ def init_db():
         defaults = {
             "filename_prefix": "Suriya",
             "gemini_api_key": "",
-            "gemini_model_pass1": "gemini-2.0-flash",
-            "gemini_model_pass2": "gemini-2.5-pro",
-            "gemini_model_repair": "gemini-2.0-flash",
+            "gemini_model_pass1": "gemini-3.8-flash",
+            "gemini_model_pass2": "gemini-3.8-flash",
+            "gemini_model_repair": "gemini-3.8-flash",
         }
         for key, value in defaults.items():
             existing = db.query(Setting).filter(Setting.key == key).first()

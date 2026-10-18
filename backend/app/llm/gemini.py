@@ -79,8 +79,15 @@ JD_ANALYSIS_SCHEMA = {
         "keywords": {"type": "array", "items": {"type": "string"}},
         "responsibilities": {"type": "array", "items": {"type": "string"}},
         "synonyms": {
-            "type": "object",
-            "additionalProperties": {"type": "array", "items": {"type": "string"}},
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string"},
+                    "alternatives": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["keyword", "alternatives"],
+            },
         },
     },
     "required": ["role_title", "seniority", "domain", "must_have_skills",
@@ -111,6 +118,28 @@ TAILOR_SCHEMA = {
 }
 
 
+def _render_prompt(template: str, **kwargs) -> str:
+    """Safely replace {key} placeholders in prompt templates without breaking on LaTeX or JSON braces."""
+    rendered = template
+    for key, value in kwargs.items():
+        rendered = rendered.replace(f"{{{key}}}", str(value))
+    return rendered
+
+
+def _normalize_synonyms(data: Dict) -> Dict:
+    """Normalize synonyms array of {keyword, alternatives} into a dict {keyword: [alternatives]}."""
+    synonyms_raw = data.get("synonyms")
+    if isinstance(synonyms_raw, list):
+        syn_dict = {}
+        for item in synonyms_raw:
+            if isinstance(item, dict) and "keyword" in item:
+                syn_dict[item["keyword"]] = item.get("alternatives", [])
+        data["synonyms"] = syn_dict
+    elif not isinstance(synonyms_raw, dict):
+        data["synonyms"] = {}
+    return data
+
+
 def run_jd_analysis(
     api_key: str,
     model: str,
@@ -122,18 +151,20 @@ def run_jd_analysis(
     Returns parsed JSON dict.
     """
     client = _get_client(api_key)
-    prompt = prompt_template.format(jd_text=jd_text)
+    prompt = _render_prompt(prompt_template, jd_text=jd_text)
     
     raw = _call_with_retry(client, model, prompt, response_schema=JD_ANALYSIS_SCHEMA)
     
     try:
-        return json.loads(raw)
+        data = json.loads(raw)
+        return _normalize_synonyms(data)
     except json.JSONDecodeError:
         # Retry once with schema reminder
         reminder = "\n\nIMPORTANT: Return ONLY valid JSON matching the schema. No markdown, no explanation."
         raw = _call_with_retry(client, model, prompt + reminder)
         try:
-            return json.loads(raw)
+            data = json.loads(raw)
+            return _normalize_synonyms(data)
         except json.JSONDecodeError as e:
             raise LLMError(f"JD analysis returned invalid JSON after retry: {e}")
 
@@ -151,7 +182,8 @@ def run_tailor(
     Returns parsed JSON dict with modified_body_latex, changes, gaps.
     """
     client = _get_client(api_key)
-    prompt = prompt_template.format(
+    prompt = _render_prompt(
+        prompt_template,
         source_body=source_body,
         jd_text=jd_text,
         jd_analysis=json.dumps(jd_analysis, indent=2),
@@ -184,7 +216,8 @@ def run_repair(
     Returns the repaired LaTeX body string.
     """
     client = _get_client(api_key)
-    prompt = prompt_template.format(
+    prompt = _render_prompt(
+        prompt_template,
         error_log=error_log,
         latex_body=latex_body,
     )
@@ -199,3 +232,184 @@ def run_repair(
         raw = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:])
     
     return raw
+
+
+ADD_SKILL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "modified_body_latex": {"type": "string"},
+        "section": {"type": "string"},
+        "before": {"type": "string"},
+        "after": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    "required": ["modified_body_latex", "section", "before", "after", "reason"],
+}
+
+
+def run_add_skill(
+    api_key: str,
+    model: str,
+    current_body: str,
+    skill: str,
+) -> Dict:
+    """
+    Incorporate a user-approved missing skill/gap into the LaTeX resume body.
+    Returns parsed JSON dict with modified_body_latex, section, before, after, reason.
+    """
+    client = _get_client(api_key)
+    prompt = f"""You are an expert LaTeX resume editor. The user wants to add a missing skill or requirement from a job description into their resume.
+
+Skill/Requirement to add:
+"{skill}"
+
+Current LaTeX body:
+{current_body}
+
+INSTRUCTIONS:
+1. Integrate this skill naturally into the most appropriate place in the resume (typically the "Technical Skills" section, under the most suitable category like Languages, Tools, Databases, Frameworks, or within an existing relevant bullet point).
+2. Maintain existing LaTeX formatting, macros, indentation, and structure.
+3. Do NOT invent new employers, dates, or degrees.
+4. Keep the addition concise and natural so the resume stays on one page.
+5. Return a JSON object matching the schema."""
+
+    raw = _call_with_retry(client, model, prompt, response_schema=ADD_SKILL_SCHEMA)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        reminder = "\n\nIMPORTANT: Return ONLY valid JSON matching the schema. No markdown, no explanation."
+        raw = _call_with_retry(client, model, prompt + reminder)
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise LLMError(f"Add skill returned invalid JSON after retry: {e}")
+
+
+JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "irrelevant_points": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "section": {"type": "string"},
+                    "point_text": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["id", "section", "point_text", "reason"],
+            },
+        },
+        "overall_critique": {"type": "string"},
+    },
+    "required": ["irrelevant_points", "overall_critique"],
+}
+
+
+def run_judge_agent(
+    api_key: str,
+    model: str,
+    source_resume: str,
+    tailored_resume: str,
+    jd_text: str,
+    jd_analysis: Dict,
+) -> Dict:
+    """
+    Judge Agent: Evaluates the tailored resume against the source resume and target JD.
+    Detects points, experiences, or tools that are irrelevant, off-target, or low-impact.
+    """
+    client = _get_client(api_key)
+    prompt = f"""You are an elite Resume Judge and Senior Hiring Manager.
+Your job is to objectively critique the tailored resume against the target Job Description (JD).
+
+Specifically, identify points (bullet points, projects, skills, or responsibilities) currently in the tailored resume that are:
+1. Irrelevant to the target role described in the JD.
+2. Low-impact, tangential, or distracting from the candidate's core qualifications for this role.
+3. Outdated or misaligned with what the hiring manager is seeking.
+
+Target Job Description:
+{jd_text[:3000]}
+
+Role Analysis:
+{json.dumps(jd_analysis, indent=2)}
+
+Tailored Resume (LaTeX Body):
+{tailored_resume}
+
+Source Master Resume:
+{source_resume}
+
+INSTRUCTIONS:
+1. Find 1 to 4 specific points in the tailored resume that could be safely removed to make the resume sharper, more focused, and higher signal for this JD. If the resume is already completely relevant, return an empty list.
+2. For each point:
+   - Provide a unique ID (e.g. "irr_1", "irr_2").
+   - Specify the section name (e.g., "Professional Experience", "Technical Skills", "Projects").
+   - Quote the exact point_text (or bullet) from the tailored resume body so it can be located and removed.
+   - Explain clearly WHY this point is irrelevant or low-value for this specific job, and how removing it improves the resume.
+3. Provide an overall concise critique (1-2 sentences) of the resume's alignment with the role.
+4. Return a JSON object matching the schema."""
+
+    raw = _call_with_retry(client, model, prompt, response_schema=JUDGE_SCHEMA)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        reminder = "\n\nIMPORTANT: Return ONLY valid JSON matching the schema. No markdown, no explanation."
+        raw = _call_with_retry(client, model, prompt + reminder)
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise LLMError(f"Judge agent returned invalid JSON after retry: {e}")
+
+
+REMOVE_POINT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "modified_body_latex": {"type": "string"},
+        "section": {"type": "string"},
+        "removed_text": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    "required": ["modified_body_latex", "section", "removed_text", "reason"],
+}
+
+
+def run_remove_point(
+    api_key: str,
+    model: str,
+    current_body: str,
+    point_text: str,
+    reason: str = "",
+) -> Dict:
+    """
+    Remove an irrelevant bullet point or item from the LaTeX resume body.
+    """
+    client = _get_client(api_key)
+    prompt = f"""You are an expert LaTeX resume editor. The user wants to remove an irrelevant point from their resume based on a judge recommendation.
+
+Point to remove:
+"{point_text}"
+
+Reason for removal:
+"{reason}"
+
+Current LaTeX Body:
+{current_body}
+
+INSTRUCTIONS:
+1. Locate and cleanly delete the specified point/bullet from the LaTeX body.
+2. Clean up any empty itemize environments, leftover commas, or orphan formatting.
+3. Preserve all other resume sections and LaTeX macros intact.
+4. Ensure the output is valid LaTeX and keeps the resume concise and single-page compatible.
+5. Return a JSON object matching the schema."""
+
+    raw = _call_with_retry(client, model, prompt, response_schema=REMOVE_POINT_SCHEMA)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        reminder = "\n\nIMPORTANT: Return ONLY valid JSON matching the schema. No markdown, no explanation."
+        raw = _call_with_retry(client, model, prompt + reminder)
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise LLMError(f"Remove point returned invalid JSON after retry: {e}")

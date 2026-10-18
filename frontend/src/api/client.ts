@@ -58,6 +58,18 @@ export interface GuardrailFlag {
   note: string;
 }
 
+export interface IrrelevantPoint {
+  id: string;
+  section: string;
+  point_text: string;
+  reason: string;
+}
+
+export interface JudgeAnalysis {
+  irrelevant_points: IrrelevantPoint[];
+  overall_critique: string;
+}
+
 export interface SessionDetail extends SessionSummary {
   jd_text: string;
   jd_analysis: JDAnalysis | null;
@@ -72,6 +84,7 @@ export interface SessionDetail extends SessionSummary {
   changes: ChangeSummary[];
   guardrail_flags: GuardrailFlag[];
   gaps: string[];
+  judge_analysis?: JudgeAnalysis | null;
   prompt_version_ids: string | null;
 }
 
@@ -141,7 +154,20 @@ export const sessionsApi = {
   delete: (id: number) => api.delete(`/sessions/${id}`),
   downloadUrl: (id: number, format: 'pdf' | 'docx') =>
     `${BASE}/sessions/${id}/download?format=${format}`,
+  previewUrl: (id: number) => `${BASE}/sessions/${id}/preview`,
   eventsUrl: (id: number) => `${BASE}/sessions/${id}/events`,
+  addGap: (id: number, skill: string) =>
+    api.post<{ success: boolean; message: string; section?: string; ats_after?: number }>(
+      `/sessions/${id}/add-gap`,
+      { skill }
+    ),
+  runJudge: (id: number) =>
+    api.post<JudgeAnalysis>(`/sessions/${id}/judge`),
+  removePoint: (id: number, point_text: string, point_id?: string, reason?: string) =>
+    api.post<{ success: boolean; message: string; ats_after?: number }>(
+      `/sessions/${id}/remove-point`,
+      { point_text, point_id, reason }
+    ),
 };
 
 // ─── Prompts API ──────────────────────────────────────────────────────────────

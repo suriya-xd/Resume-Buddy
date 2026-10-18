@@ -12,7 +12,7 @@ from typing import AsyncGenerator
 from sqlalchemy.orm import Session as DBSession
 
 from ..db.models import Session as SessionModel, ChangeSummary, GuardrailFlag, Setting, Prompt
-from ..llm.gemini import run_jd_analysis, run_tailor, run_repair, LLMError
+from ..llm.gemini import run_jd_analysis, run_tailor, run_repair, run_judge_agent, LLMError
 from ..services.compile import compile_latex, get_page_count, CompileError
 from ..services.latex_split import stitch
 from ..services.guardrails import run_guardrails
@@ -26,7 +26,13 @@ PDF_DIR.mkdir(exist_ok=True, parents=True)
 
 def _get_setting(db: DBSession, key: str, default: str = "") -> str:
     row = db.query(Setting).filter(Setting.key == key).first()
-    return row.value if row else default
+    if row and row.value:
+        return row.value
+    import os
+    env_val = os.environ.get(key.upper())
+    if env_val:
+        return env_val
+    return default
 
 
 def _get_active_prompt(db: DBSession, kind: str) -> str:
@@ -254,6 +260,19 @@ async def run_pipeline(
         output_text = extract_resume_text(current_body)
         ats_after, matched, missing = compute_ats_score(output_text, jd_analysis)
         session.ats_after = ats_after
+
+        # ── Judge Agent: Identify irrelevant points ─────────────────────────
+        await emit("progress", {"step": "judge", "message": "Judge agent reviewing resume relevance against JD..."})
+        try:
+            judge_result = await asyncio.to_thread(
+                run_judge_agent, api_key, model_pass1, source.body, current_body, jd_text, jd_analysis
+            )
+            session.judge_analysis_json = json.dumps(judge_result)
+        except Exception as e:
+            session.judge_analysis_json = json.dumps({
+                "irrelevant_points": [],
+                "overall_critique": f"Judge review completed with note: {e}",
+            })
 
         session.status = "ready"
         session.updated_at = datetime.utcnow().isoformat()

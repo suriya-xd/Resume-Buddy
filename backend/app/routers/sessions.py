@@ -18,12 +18,15 @@ from ..db import get_db, Session as SessionModel, SourceResume, GuardrailFlag, C
 from ..services.compile import compile_latex, get_page_count, CompileError
 from ..services.ats import compute_ats_score, extract_resume_text, check_ats_format_warnings
 from ..services.export import get_pdf_filename, get_docx_filename, export_docx
-from ..services.pipeline import run_pipeline
+from ..services.pipeline import run_pipeline, _get_active_prompt, _save_pdf
+from ..services.latex_split import validate_and_split, stitch
+from ..llm.gemini import run_add_skill, run_repair, run_judge_agent, run_remove_point
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 # In-memory SSE queues per session_id
 _sse_queues: dict[int, asyncio.Queue] = {}
+_active_tasks: set[asyncio.Task] = set()
 
 
 class CreateSessionRequest(BaseModel):
@@ -34,6 +37,16 @@ class CreateSessionRequest(BaseModel):
 class PatchSessionRequest(BaseModel):
     name: Optional[str] = None
     output_latex: Optional[str] = None
+
+
+class AddGapRequest(BaseModel):
+    skill: str
+
+
+class RemovePointRequest(BaseModel):
+    point_id: Optional[str] = None
+    point_text: str
+    reason: Optional[str] = None
 
 
 def _get_setting(db: DBSession, key: str, default: str = "") -> str:
@@ -56,7 +69,6 @@ def _auto_session_name(jd_analysis: dict = None) -> str:
 @router.post("")
 async def create_session(
     req: CreateSessionRequest,
-    background_tasks: BackgroundTasks,
     db: DBSession = Depends(get_db),
 ):
     """Create a new optimization session and start the pipeline."""
@@ -99,7 +111,9 @@ async def create_session(
             if q:
                 await q.put(None)  # sentinel
 
-    background_tasks.add_task(asyncio.create_task, run_and_cleanup())
+    task = asyncio.create_task(run_and_cleanup())
+    _active_tasks.add(task)
+    task.add_done_callback(_active_tasks.discard)
 
     return {"id": session_id, "name": session_name, "status": "running"}
 
@@ -208,6 +222,13 @@ def get_session(session_id: int, db: DBSession = Depends(get_db)):
         except Exception:
             pass
 
+    judge_analysis = None
+    if session.judge_analysis_json:
+        try:
+            judge_analysis = json.loads(session.judge_analysis_json)
+        except Exception:
+            pass
+
     # Compute ATS keyword lists if analysis is available
     ats_matched = []
     ats_missing = []
@@ -236,6 +257,7 @@ def get_session(session_id: int, db: DBSession = Depends(get_db)):
         "changes": changes,
         "guardrail_flags": guardrail_flags,
         "gaps": gaps,
+        "judge_analysis": judge_analysis,
         "prompt_version_ids": session.prompt_version_ids,
         "created_at": session.created_at,
         "updated_at": session.updated_at,
@@ -307,10 +329,41 @@ def revert_session(session_id: int, db: DBSession = Depends(get_db)):
     return {"id": session.id, "status": "reverted"}
 
 
+@router.get("/{session_id}/preview")
+def preview_session(
+    session_id: int,
+    db: DBSession = Depends(get_db),
+):
+    """Serve session PDF inline for preview."""
+    session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+    if not session:
+        raise HTTPException(404, "Session not found")
+
+    if not session.pdf_path or not Path(session.pdf_path).exists():
+        if session.output_latex:
+            try:
+                pdf_bytes = compile_latex(session.output_latex)
+            except CompileError as e:
+                raise HTTPException(500, f"Compilation failed: {e.log or str(e)}")
+        else:
+            raise HTTPException(404, "No PDF available for this session")
+    else:
+        pdf_bytes = Path(session.pdf_path).read_bytes()
+
+    prefix = _get_setting(db, "filename_prefix", "Suriya")
+    filename = get_pdf_filename(prefix, session.name)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
 @router.get("/{session_id}/download")
 def download_session(
     session_id: int,
     format: str = Query("pdf", pattern="^(pdf|docx)$"),
+    inline: bool = Query(False),
     db: DBSession = Depends(get_db),
 ):
     """Download session as PDF or DOCX."""
@@ -334,10 +387,11 @@ def download_session(
             pdf_bytes = Path(session.pdf_path).read_bytes()
 
         filename = get_pdf_filename(prefix, session.name)
+        disposition = "inline" if inline else "attachment"
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
         )
 
     elif format == "docx":
@@ -374,3 +428,262 @@ def delete_session(session_id: int, db: DBSession = Depends(get_db)):
     db.delete(session)
     db.commit()
     return {"deleted": session_id}
+
+
+@router.post("/{session_id}/add-gap")
+async def add_gap_skill(
+    session_id: int,
+    req: AddGapRequest,
+    db: DBSession = Depends(get_db),
+):
+    """Incorporate an identified gap skill into the tailored resume upon user confirmation."""
+    session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.status != "ready":
+        raise HTTPException(400, "Session is not ready")
+
+    skill = req.skill.strip()
+    if not skill:
+        raise HTTPException(400, "Skill cannot be empty")
+
+    api_key = _get_setting(db, "gemini_api_key")
+    if not api_key:
+        raise HTTPException(400, "Gemini API key not configured")
+
+    model = _get_setting(db, "gemini_model_pass2", "gemini-3.8-flash")
+    model_repair = _get_setting(db, "gemini_model_repair", "gemini-3.8-flash")
+
+    # Split current output latex into preamble and body
+    try:
+        preamble, body = validate_and_split(session.output_latex)
+    except Exception as e:
+        raise HTTPException(500, f"Failed to parse resume LaTeX: {e}")
+
+    # Call LLM to add the skill
+    try:
+        add_result = await asyncio.to_thread(run_add_skill, api_key, model, body, skill)
+    except Exception as e:
+        raise HTTPException(500, f"LLM failed to add skill: {e}")
+
+    modified_body = add_result.get("modified_body_latex", body)
+    current_full = stitch(preamble, modified_body)
+
+    # Compile validation & repair loop (up to 2 repair attempts if page count > 1)
+    prompt_repair, _ = _get_active_prompt(db, "repair")
+
+    pdf_bytes = None
+    for attempt in range(2):
+        try:
+            pdf_bytes = await asyncio.to_thread(compile_latex, current_full)
+            page_count = get_page_count(pdf_bytes)
+            if page_count > 1:
+                trim_log = (
+                    f"The compiled resume is {page_count} pages but must be exactly 1 page. "
+                    "Trim the lowest-relevance content or shorten descriptions to make it fit on one page."
+                )
+                modified_body = await asyncio.to_thread(
+                    run_repair, api_key, model_repair, prompt_repair, modified_body, trim_log
+                )
+                current_full = stitch(preamble, modified_body)
+                continue
+            break
+        except CompileError as e:
+            modified_body = await asyncio.to_thread(
+                run_repair, api_key, model_repair, prompt_repair, modified_body, e.log
+            )
+            current_full = stitch(preamble, modified_body)
+
+    if not pdf_bytes:
+        try:
+            pdf_bytes = await asyncio.to_thread(compile_latex, current_full)
+        except CompileError as e:
+            raise HTTPException(400, f"LaTeX compilation failed after adding skill: {e.log or str(e)}")
+
+    # Save PDF
+    pdf_path = _save_pdf(session_id, pdf_bytes)
+    session.pdf_path = pdf_path
+    session.output_latex = current_full
+    session.updated_at = datetime.utcnow().isoformat()
+
+    # Add change summary
+    change = ChangeSummary(
+        session_id=session_id,
+        section=add_result.get("section", "Technical Skills"),
+        before_text=add_result.get("before", ""),
+        after_text=add_result.get("after", ""),
+        reason=add_result.get("reason", f"Added user-authorized skill: {skill}"),
+        keyword=skill,
+    )
+    db.add(change)
+
+    # Remove this gap from guardrail flags
+    db.query(GuardrailFlag).filter(
+        GuardrailFlag.session_id == session_id,
+        GuardrailFlag.type == "gap",
+        GuardrailFlag.value == skill,
+    ).delete()
+
+    # Recompute ATS score
+    if session.jd_analysis_json:
+        try:
+            jd_analysis = json.loads(session.jd_analysis_json)
+            output_text = extract_resume_text(modified_body)
+            ats_after, _, _ = compute_ats_score(output_text, jd_analysis)
+            session.ats_after = ats_after
+        except Exception:
+            pass
+
+    db.commit()
+
+    return {
+        "success": True,
+        "message": f"Added '{skill}' to resume",
+        "section": add_result.get("section"),
+        "ats_after": session.ats_after,
+    }
+
+
+@router.post("/{session_id}/judge")
+async def run_judge_for_session(
+    session_id: int,
+    db: DBSession = Depends(get_db),
+):
+    """Run or re-run the Judge Agent for this session."""
+    session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.status != "ready":
+        raise HTTPException(400, "Session is not ready")
+
+    api_key = _get_setting(db, "gemini_api_key")
+    if not api_key:
+        raise HTTPException(400, "Gemini API key not configured")
+
+    model = _get_setting(db, "gemini_model_pass1", "gemini-3.8-flash")
+    jd_analysis = json.loads(session.jd_analysis_json) if session.jd_analysis_json else {}
+    source = session.source_resume
+
+    try:
+        judge_result = await asyncio.to_thread(
+            run_judge_agent, api_key, model, source.body, session.output_latex, session.jd_text, jd_analysis
+        )
+    except Exception as e:
+        raise HTTPException(500, f"Judge agent failed: {e}")
+
+    session.judge_analysis_json = json.dumps(judge_result)
+    session.updated_at = datetime.utcnow().isoformat()
+    db.commit()
+
+    return judge_result
+
+
+@router.post("/{session_id}/remove-point")
+async def remove_irrelevant_point(
+    session_id: int,
+    req: RemovePointRequest,
+    db: DBSession = Depends(get_db),
+):
+    """Remove a Judge-identified irrelevant point from the resume upon user confirmation."""
+    session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.status != "ready":
+        raise HTTPException(400, "Session is not ready")
+
+    point_text = req.point_text.strip()
+    if not point_text:
+        raise HTTPException(400, "Point text cannot be empty")
+
+    api_key = _get_setting(db, "gemini_api_key")
+    if not api_key:
+        raise HTTPException(400, "Gemini API key not configured")
+
+    model = _get_setting(db, "gemini_model_pass2", "gemini-3.8-flash")
+    model_repair = _get_setting(db, "gemini_model_repair", "gemini-3.8-flash")
+
+    try:
+        preamble, body = validate_and_split(session.output_latex)
+    except Exception as e:
+        raise HTTPException(500, f"Failed to parse resume LaTeX: {e}")
+
+    try:
+        remove_result = await asyncio.to_thread(
+            run_remove_point, api_key, model, body, point_text, req.reason or ""
+        )
+    except Exception as e:
+        raise HTTPException(500, f"LLM failed to remove point: {e}")
+
+    modified_body = remove_result.get("modified_body_latex", body)
+    current_full = stitch(preamble, modified_body)
+
+    prompt_repair, _ = _get_active_prompt(db, "repair")
+    pdf_bytes = None
+    for attempt in range(2):
+        try:
+            pdf_bytes = await asyncio.to_thread(compile_latex, current_full)
+            page_count = get_page_count(pdf_bytes)
+            if page_count > 1:
+                trim_log = "The resume is more than 1 page. Trim lower relevance items to fit on 1 page."
+                modified_body = await asyncio.to_thread(
+                    run_repair, api_key, model_repair, prompt_repair, modified_body, trim_log
+                )
+                current_full = stitch(preamble, modified_body)
+                continue
+            break
+        except CompileError as e:
+            modified_body = await asyncio.to_thread(
+                run_repair, api_key, model_repair, prompt_repair, modified_body, e.log
+            )
+            current_full = stitch(preamble, modified_body)
+
+    if not pdf_bytes:
+        try:
+            pdf_bytes = await asyncio.to_thread(compile_latex, current_full)
+        except CompileError as e:
+            raise HTTPException(400, f"LaTeX compilation failed after removing point: {e.log or str(e)}")
+
+    pdf_path = _save_pdf(session_id, pdf_bytes)
+    session.pdf_path = pdf_path
+    session.output_latex = current_full
+    session.updated_at = datetime.utcnow().isoformat()
+
+    # Add change summary
+    change = ChangeSummary(
+        session_id=session_id,
+        section=remove_result.get("section", "Experience / Skills"),
+        before_text=point_text,
+        after_text="(Removed by Judge)",
+        reason=req.reason or "Removed irrelevant point per Judge recommendation",
+        keyword=None,
+    )
+    db.add(change)
+
+    # Update judge_analysis_json to remove this item
+    if session.judge_analysis_json:
+        try:
+            judge_data = json.loads(session.judge_analysis_json)
+            pts = judge_data.get("irrelevant_points", [])
+            updated_pts = [p for p in pts if p.get("id") != req.point_id and p.get("point_text") != point_text]
+            judge_data["irrelevant_points"] = updated_pts
+            session.judge_analysis_json = json.dumps(judge_data)
+        except Exception:
+            pass
+
+    # Recompute ATS score
+    if session.jd_analysis_json:
+        try:
+            jd_analysis = json.loads(session.jd_analysis_json)
+            output_text = extract_resume_text(modified_body)
+            ats_after, _, _ = compute_ats_score(output_text, jd_analysis)
+            session.ats_after = ats_after
+        except Exception:
+            pass
+
+    db.commit()
+
+    return {
+        "success": True,
+        "message": "Removed point from resume",
+        "ats_after": session.ats_after,
+    }

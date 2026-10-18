@@ -3,9 +3,9 @@ import { useParams } from 'react-router-dom';
 import {
   Download, RotateCcw, Edit3, Eye, AlertTriangle, CheckCircle,
   XCircle, ChevronDown, ChevronUp, Pencil, Check, X,
-  ArrowRight
+  ArrowRight, Plus, AlertCircle, Scale, Trash2, RefreshCw
 } from 'lucide-react';
-import { sessionsApi, type SessionDetail, type ChangeSummary } from '../api/client';
+import { sessionsApi, type SessionDetail, type ChangeSummary, type JudgeAnalysis } from '../api/client';
 import { PdfViewer } from '../components/PdfViewer';
 import { LatexEditor } from '../components/LatexEditor';
 import { AtsScoreRing } from '../components/AtsScoreRing';
@@ -93,8 +93,25 @@ function PipelineProgress({ events }: { events: Array<{ event: string; data: any
   );
 }
 
-function ChangesTab({ changes, gaps }: { changes: ChangeSummary[]; gaps: string[] }) {
+function ChangesTab({
+  sessionId,
+  changes,
+  gaps,
+  judgeAnalysis,
+  onSessionUpdated,
+}: {
+  sessionId: number;
+  changes: ChangeSummary[];
+  gaps: string[];
+  judgeAnalysis?: JudgeAnalysis | null;
+  onSessionUpdated: () => void;
+}) {
   const [expanded, setExpanded] = useState<Set<number>>(new Set([0]));
+  const [addingGap, setAddingGap] = useState<string | null>(null);
+  const [removingPointId, setRemovingPointId] = useState<string | null>(null);
+  const [runningJudge, setRunningJudge] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const toggle = (id: number) => {
     setExpanded(prev => {
@@ -104,16 +121,220 @@ function ChangesTab({ changes, gaps }: { changes: ChangeSummary[]; gaps: string[
     });
   };
 
-  if (!changes.length && !gaps.length) {
-    return <div style={{ padding: 24, color: 'var(--text-muted)', textAlign: 'center' }}>No changes recorded</div>;
-  }
+  const handleAddSkill = async (gapText: string) => {
+    setAddingGap(gapText);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const { data } = await sessionsApi.addGap(sessionId, gapText);
+      setFeedback(`✓ ${data.message || `Added "${gapText}" to resume`}`);
+      onSessionUpdated();
+    } catch (e: any) {
+      setErrorMsg(`✗ ${e.response?.data?.detail || e.message || 'Failed to add skill'}`);
+    } finally {
+      setAddingGap(null);
+      setTimeout(() => setFeedback(null), 5000);
+    }
+  };
+
+  const handleRemovePoint = async (point: { id: string; section: string; point_text: string; reason: string }) => {
+    const pointKey = point.id || point.point_text;
+    setRemovingPointId(pointKey);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const { data } = await sessionsApi.removePoint(sessionId, point.point_text, point.id, point.reason);
+      setFeedback(`✓ ${data.message || 'Removed point from resume'}${data.ats_after ? ` (ATS: ${data.ats_after}%)` : ''}`);
+      onSessionUpdated();
+    } catch (e: any) {
+      setErrorMsg(`✗ ${e.response?.data?.detail || e.message || 'Failed to remove point'}`);
+    } finally {
+      setRemovingPointId(null);
+      setTimeout(() => setFeedback(null), 5000);
+    }
+  };
+
+  const handleRunJudge = async () => {
+    setRunningJudge(true);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      await sessionsApi.runJudge(sessionId);
+      setFeedback('✓ Judge agent review completed');
+      onSessionUpdated();
+    } catch (e: any) {
+      setErrorMsg(`✗ ${e.response?.data?.detail || e.message || 'Failed to run judge agent'}`);
+    } finally {
+      setRunningJudge(false);
+      setTimeout(() => setFeedback(null), 5000);
+    }
+  };
+
+  const hasAnyContent = changes.length > 0 || gaps.length > 0 || !!judgeAnalysis;
 
   return (
-    <div style={{ padding: 24 }}>
+    <div style={{ padding: 24, maxWidth: 960, margin: '0 auto' }}>
+      {/* Global Alerts */}
+      {feedback && (
+        <div className="alert alert-success" style={{ marginBottom: 16 }}>
+          <CheckCircle size={15} />
+          {feedback}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="alert alert-error" style={{ marginBottom: 16 }}>
+          <AlertCircle size={15} />
+          {errorMsg}
+        </div>
+      )}
+
+      {/* ── 1. Judge Agent Section ── */}
+      <div style={{
+        marginBottom: 32, padding: 20,
+        background: 'var(--bg-elevated)', borderRadius: 'var(--radius-lg)',
+        border: '1px solid var(--border-subtle)',
+        boxShadow: '0 2px 8px rgba(0,0,0,0.04)'
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{
+              width: 36, height: 36, borderRadius: 'var(--radius-md)',
+              background: 'rgba(168, 85, 247, 0.15)', display: 'flex',
+              alignItems: 'center', justifyContent: 'center', color: 'var(--accent-purple)'
+            }}>
+              <Scale size={20} />
+            </div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
+                Judge Agent Review
+                <span className="badge badge-purple" style={{ fontSize: 10, fontWeight: 600 }}>JD Relevance Auditor</span>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Audits your resume against the JD to identify points that are irrelevant or distracting
+              </div>
+            </div>
+          </div>
+
+          <button
+            className="btn btn-sm btn-secondary"
+            onClick={handleRunJudge}
+            disabled={runningJudge}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            id="run-judge-btn"
+          >
+            {runningJudge ? (
+              <>
+                <div className="spinner" style={{ width: 12, height: 12 }} />
+                <span>Judging...</span>
+              </>
+            ) : (
+              <>
+                <RefreshCw size={13} />
+                <span>{judgeAnalysis ? 'Re-run Judge Review' : 'Run Judge Review'}</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {judgeAnalysis ? (
+          <div>
+            {judgeAnalysis.overall_critique && (
+              <div style={{
+                padding: '12px 16px', background: 'var(--bg-surface)',
+                borderRadius: 'var(--radius-md)', borderLeft: '3px solid var(--accent-purple)',
+                fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 16
+              }}>
+                <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 4 }}>
+                  Judge's Assessment:
+                </strong>
+                {judgeAnalysis.overall_critique}
+              </div>
+            )}
+
+            {judgeAnalysis.irrelevant_points && judgeAnalysis.irrelevant_points.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--accent-rose)', display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                  <AlertTriangle size={14} />
+                  <span>{judgeAnalysis.irrelevant_points.length} Irrelevant Point{judgeAnalysis.irrelevant_points.length !== 1 ? 's' : ''} Flagged:</span>
+                </div>
+
+                {judgeAnalysis.irrelevant_points.map((pt, idx) => (
+                  <div
+                    key={pt.id || idx}
+                    style={{
+                      background: 'var(--bg-surface)', padding: '14px 16px',
+                      borderRadius: 'var(--radius-md)', border: '1px solid rgba(244, 63, 94, 0.25)',
+                      display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16
+                    }}
+                  >
+                    <div style={{ flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                        <span className="badge badge-amber" style={{ fontSize: 10 }}>
+                          {pt.section || 'Resume Point'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)', marginBottom: 6, lineHeight: 1.4 }}>
+                        "{pt.point_text}"
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                        <strong style={{ color: 'var(--accent-amber)' }}>Why irrelevant: </strong>
+                        {pt.reason}
+                      </div>
+                    </div>
+
+                    <button
+                      className="btn btn-sm"
+                      style={{
+                        background: 'rgba(244, 63, 94, 0.1)', color: 'var(--accent-rose)',
+                        border: '1px solid rgba(244, 63, 94, 0.3)', flexShrink: 0,
+                        display: 'inline-flex', alignItems: 'center', gap: 6
+                      }}
+                      onClick={() => handleRemovePoint(pt)}
+                      disabled={removingPointId !== null}
+                      id={`remove-point-btn-${idx}`}
+                    >
+                      {removingPointId === (pt.id || pt.point_text) ? (
+                        <>
+                          <div className="spinner" style={{ width: 12, height: 12 }} />
+                          <span>Removing...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Trash2 size={13} />
+                          <span>Remove from Resume</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: 8,
+                padding: '10px 14px', background: 'rgba(16, 185, 129, 0.1)',
+                borderRadius: 'var(--radius-md)', color: 'var(--accent-emerald)', fontSize: 12.5
+              }}>
+                <CheckCircle size={15} />
+                <span>No irrelevant points found! All content in this resume is relevant to the target JD.</span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div style={{
+            padding: 16, textAlign: 'center', background: 'var(--bg-surface)',
+            borderRadius: 'var(--radius-md)', color: 'var(--text-muted)', fontSize: 13
+          }}>
+            Click <strong>Run Judge Review</strong> to analyze your resume and flag points that are irrelevant to the job description.
+          </div>
+        )}
+      </div>
+
+      {/* ── 2. Tailoring Changes Made ── */}
       {changes.length > 0 && (
-        <>
+        <div style={{ marginBottom: 32 }}>
           <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 16 }}>
-            {changes.length} Change{changes.length !== 1 ? 's' : ''} Made
+            {changes.length} Change{changes.length !== 1 ? 's' : ''} Made During Tailoring
           </div>
           {changes.map((c) => (
             <div key={c.id} className="change-card">
@@ -149,29 +370,63 @@ function ChangesTab({ changes, gaps }: { changes: ChangeSummary[]; gaps: string[
               )}
             </div>
           ))}
-        </>
+        </div>
       )}
 
+      {/* ── 3. Identified Gaps ── */}
       {gaps.length > 0 && (
-        <>
-          <div style={{ fontWeight: 700, fontSize: 15, marginTop: 28, marginBottom: 12 }}>
-            {gaps.length} Gap{gaps.length !== 1 ? 's' : ''} Identified
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>
+              {gaps.length} Gap{gaps.length !== 1 ? 's' : ''} Identified
+            </div>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Click below to add any skill you possess
+            </span>
           </div>
-          <div className="alert alert-info" style={{ marginBottom: 12 }}>
-            These JD requirements were not present in your resume and were NOT added (truthfulness guardrail).
+
+          <div className="alert alert-info" style={{ marginBottom: 16 }}>
+            These JD requirements were not found in your source resume and were excluded by default for truthfulness. If you possess any of these skills, click <strong>Add to Resume</strong> to have AI naturally integrate it.
           </div>
+
           {gaps.map((gap, i) => (
             <div key={i} style={{
-              display: 'flex', gap: 10, padding: '9px 14px',
-              background: 'var(--bg-elevated)', borderRadius: 'var(--radius-md)',
-              marginBottom: 6, fontSize: 13, color: 'var(--text-secondary)',
-              border: '1px solid var(--border-subtle)',
+              display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+              padding: '12px 16px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-md)',
+              marginBottom: 8, border: '1px solid var(--border-subtle)', gap: 16,
             }}>
-              <span style={{ color: 'var(--accent-sky)', flexShrink: 0 }}>◌</span>
-              {gap}
+              <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+                <span style={{ color: 'var(--accent-sky)', marginTop: 2, flexShrink: 0 }}>◌</span>
+                <span style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>{gap}</span>
+              </div>
+              <button
+                className="btn btn-sm btn-secondary"
+                style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                onClick={() => handleAddSkill(gap)}
+                disabled={addingGap !== null}
+                id={`add-gap-btn-${i}`}
+              >
+                {addingGap === gap ? (
+                  <>
+                    <div className="spinner" style={{ width: 12, height: 12 }} />
+                    <span>Adding...</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus size={13} />
+                    <span>Add to Resume</span>
+                  </>
+                )}
+              </button>
             </div>
           ))}
-        </>
+        </div>
+      )}
+
+      {!hasAnyContent && (
+        <div style={{ padding: 24, color: 'var(--text-muted)', textAlign: 'center' }}>
+          No changes or judge recommendations recorded
+        </div>
       )}
     </div>
   );
@@ -311,7 +566,7 @@ export function SessionPage() {
   const [editedLatex, setEditedLatex] = useState('');
   const [compiling, setCompiling] = useState(false);
   const [compileFeedback, setCompileFeedback] = useState<string | null>(null);
-  const [compiledPdf, setCompiledPdf] = useState<string | null>(null);
+  const [previewTimestamp, setPreviewTimestamp] = useState<number>(Date.now());
   const [renaming, setRenaming] = useState(false);
   const [newName, setNewName] = useState('');
   const [saving, setSaving] = useState(false);
@@ -323,9 +578,6 @@ export function SessionPage() {
       const { data } = await sessionsApi.get(sessionId);
       setSession(data);
       setEditedLatex(data.output_latex ?? '');
-      if (data.pdf_path) {
-        setCompiledPdf(sessionsApi.downloadUrl(sessionId, 'pdf'));
-      }
     } catch (e: any) {
       setError(e.message || 'Failed to load session');
     } finally {
@@ -379,9 +631,7 @@ export function SessionPage() {
       const { data } = await sessionsApi.compile(sessionId);
       if (data.success) {
         setCompileFeedback('✓ Compiled successfully');
-        if (data.pdf_base64) {
-          setCompiledPdf(`data:application/pdf;base64,${data.pdf_base64}`);
-        }
+        setPreviewTimestamp(Date.now());
         await fetchSession();
       } else {
         setCompileFeedback(`✗ Compile error:\n${data.error_log}`);
@@ -397,7 +647,7 @@ export function SessionPage() {
     if (!confirm('Revert to the original LLM output? Your manual edits will be lost.')) return;
     await sessionsApi.revert(sessionId);
     await fetchSession();
-    setCompiledPdf(null);
+    setPreviewTimestamp(Date.now());
   };
 
   const handleRename = async () => {
@@ -555,7 +805,10 @@ export function SessionPage() {
             <div className="tabs" style={{ maxWidth: 560 }}>
               {([
                 { key: 'preview', label: '📄 Preview / Editor' },
-                { key: 'changes', label: `✏️ Changes (${session.changes.length})` },
+                {
+                  key: 'changes',
+                  label: `✏️ Changes & Judge (${session.changes.length}${session.judge_analysis?.irrelevant_points?.length ? ` · ⚖️ ${session.judge_analysis.irrelevant_points.length}` : ''})`
+                },
                 { key: 'ats',     label: '📊 ATS Score' },
                 { key: 'guardrails', label: `🛡 Guardrails ${session.guardrail_flags.length > 0 ? `(${session.guardrail_flags.length})` : ''}` },
               ] as const).map(t => (
@@ -632,7 +885,7 @@ export function SessionPage() {
                 <div style={{ flex: 1, padding: '16px 32px' }}>
                   {viewMode === 'preview' ? (
                     <PdfViewer
-                      pdfUrl={compiledPdf ?? sessionsApi.downloadUrl(sessionId, 'pdf')}
+                      pdfUrl={`${sessionsApi.previewUrl(sessionId)}?t=${previewTimestamp}`}
                       height="calc(100vh - 280px)"
                     />
                   ) : (
@@ -649,7 +902,16 @@ export function SessionPage() {
             )}
 
             {tab === 'changes' && (
-              <ChangesTab changes={session.changes} gaps={session.gaps ?? []} />
+              <ChangesTab
+                sessionId={sessionId}
+                changes={session.changes}
+                gaps={session.gaps ?? []}
+                judgeAnalysis={session.judge_analysis}
+                onSessionUpdated={() => {
+                  fetchSession();
+                  setPreviewTimestamp(Date.now());
+                }}
+              />
             )}
 
             {tab === 'ats' && (
