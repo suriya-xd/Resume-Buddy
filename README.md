@@ -1,6 +1,27 @@
-# Resume Optimizer (Resume-Buddy)
+# Resume-Buddy: an LLM resume tailor that doesn't make things up
 
-A local, AI-powered resume tailoring web application built with FastAPI, React, Vite, SQLite, and Google Gemini API, following the architectural plan in [plan.md](plan.md).
+**Paste a job description, get your LaTeX resume rewritten for it. Guardrails catch any hallucinated fact, and the result still fits on one page.**
+
+Most "AI resume" tools rewrite freely and quietly invent numbers, skills and employers. Resume-Buddy treats the LLM as an untrusted editor. A two-pass Gemini pipeline tailors the resume body. Deterministic checks then diff every fact against the original, lock the LaTeX preamble, and loop compile errors or page overflow back to the model until the PDF is one clean page.
+
+![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB)
+![Gemini](https://img.shields.io/badge/Google_Gemini-8E75B2?logo=googlegemini&logoColor=white)
+![LaTeX](https://img.shields.io/badge/LaTeX-008080?logo=latex&logoColor=white)
+
+```
+master.tex ─► split preamble/body ─► Pass 1: JD analysis ─► Pass 2: tailor body
+                                                                   │
+              ┌──────────────── guardrails ◄───────────────────────┘
+              │  fact-diff · macro whitelist · preamble hash · change-list check
+              ▼
+        compile (Tectonic) ─► page count ─► overflow / errors? ─► repair loop (≤3)
+              ▼
+        ATS score · diff view · PDF / DOCX export
+```
+
+Runs locally: FastAPI + SQLite backend and a React + Monaco frontend. The design is in [plan.md](plan.md).
 
 ---
 
